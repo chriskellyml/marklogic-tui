@@ -8,6 +8,7 @@ export interface UriCursor { start: string; exclusive: boolean }
 export interface DocumentEntry { uri: string; name: string; kind: 'folder' | 'document' }
 export interface DocumentPage { entries: DocumentEntry[]; nextCursor: UriCursor | null }
 export interface CollectionPage { collections: string[]; next: string | null }
+export interface UriSearchPage { uris: string[]; hasMore: boolean; offset: number }
 export interface DocumentDetail {
   uri: string; format: 'xml' | 'json' | 'text' | 'binary'; content: string;
   collections: string[]; metadata: Record<string, unknown>; permissions: unknown[];
@@ -19,6 +20,8 @@ export const documentsApi = {
     invoke<DocumentPage>('browse_documents', { connection, prefix, cursor, filter }),
   collections: (connection: Connection, prefix: string, after: string | null) =>
     invoke<CollectionPage>('browse_collections', { connection, prefix, after }),
+  searchUris: (connection: Connection, pattern: string, offset: number, filter: CollectionFilter) =>
+    invoke<UriSearchPage>('search_document_uris', { connection, pattern, offset, filter }),
   inspect: (connection: Connection, uri: string) => invoke<DocumentDetail>('inspect_document', { connection, uri }),
   save: (connection: Connection, uri: string, content: string, expectedTimestamp: string | null) =>
     invoke<{ saved: boolean }>('save_document', { connection, uri, content, expectedTimestamp }),

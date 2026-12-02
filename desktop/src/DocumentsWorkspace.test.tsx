@@ -5,7 +5,7 @@ import { DocumentsWorkspace, appDatabases } from './DocumentsWorkspace';
 import { documentsApi, type DocumentDetail } from './documents-api';
 import { api, type Connection } from './api';
 
-vi.mock('./documents-api', async original => ({ ...await original<typeof import('./documents-api')>(), documentsApi: { browse: vi.fn(), collections: vi.fn(), inspect: vi.fn(), save: vi.fn(), delete: vi.fn(), confirmDelete: vi.fn() } }));
+vi.mock('./documents-api', async original => ({ ...await original<typeof import('./documents-api')>(), documentsApi: { browse: vi.fn(), collections: vi.fn(), searchUris: vi.fn(), inspect: vi.fn(), save: vi.fn(), delete: vi.fn(), confirmDelete: vi.fn() } }));
 vi.mock('./DocumentViewer', () => ({
   DocumentViewer: ({ document, onSave, onDirtyChange }: { document: DocumentDetail; onSave?: (content: string) => Promise<void>; onDirtyChange?: (dirty: boolean) => void }) => (
     <div>
@@ -26,6 +26,7 @@ beforeEach(() => {
   vi.spyOn(api, 'discardChanges').mockResolvedValue(true);
   vi.mocked(documentsApi.browse).mockResolvedValue({ entries: [{ uri: '/orders/', name: '/orders/', kind: 'folder' }], nextCursor: null });
   vi.mocked(documentsApi.collections).mockResolvedValue({ collections: ['red', 'blue'], next: null });
+  vi.mocked(documentsApi.searchUris).mockResolvedValue({ uris: [], hasMore: false, offset: 0 });
   vi.mocked(documentsApi.inspect).mockImplementation(async (_, uri) => detail(uri));
   vi.mocked(documentsApi.save).mockResolvedValue({ saved: true });
   vi.mocked(documentsApi.confirmDelete).mockResolvedValue(true);
@@ -33,19 +34,22 @@ beforeEach(() => {
 });
 
 describe('Documents workspace', () => {
-  it('switches the viewer database without changing the connection and directs actions to the selected database', async () => {
+  it('switches the viewer database via labels without changing the connection and directs actions to the selected database', async () => {
     const appConnection = { ...connection, database: 'FS-content' };
     vi.mocked(api.listDatabases).mockResolvedValue({ capturedAt: '2026-01-01', data: ['FS-content', 'FS-schemas', 'FS-modules', 'FS-triggers', 'FS-whatever', 'FS2-content', 'Other-content', 'Security'] });
     vi.mocked(documentsApi.browse).mockResolvedValue({ entries: [{ uri: '/a.json', name: 'a.json', kind: 'document' }], nextCursor: null });
     render(<DocumentsWorkspace active connection={appConnection} />);
-    await screen.findByRole('option', { name: 'FS-schemas' });
-    const selector = screen.getByLabelText('Document database');
-    expect(within(selector).getAllByRole('option').map(option => option.textContent)).toEqual(['FS-content', 'FS-schemas', 'FS-modules', 'FS-triggers', 'FS-whatever']);
+    await screen.findByRole('button', { name: 'FS-schemas' });
+    const databases = screen.getByRole('group', { name: 'Document databases' });
+    expect(within(databases).getAllByRole('button').map(button => button.textContent)).toEqual(['FS-content', 'FS-schemas', 'FS-modules', 'FS-triggers', 'FS-whatever']);
+    expect(within(databases).getByRole('button', { name: 'FS-content' })).toHaveAttribute('aria-pressed', 'true');
     await userEvent.click(await screen.findByRole('button', { name: 'a.json' }));
     await screen.findByText('{"answer":42}');
-    await userEvent.selectOptions(selector, 'FS-schemas');
+    await userEvent.click(within(databases).getByRole('button', { name: 'FS-schemas' }));
     const selected = { ...appConnection, database: 'FS-schemas' };
-    expect(screen.getByRole('option', { name: 'FS-modules' })).toBeInTheDocument();
+    const updatedDatabases = screen.getByRole('group', { name: 'Document databases' });
+    expect(within(updatedDatabases).getByRole('button', { name: 'FS-schemas' })).toHaveAttribute('aria-pressed', 'true');
+    expect(within(updatedDatabases).getByRole('button', { name: 'FS-modules' })).toBeInTheDocument();
     expect(within(screen.getByLabelText('Document viewer')).getByText('Explore your database')).toBeInTheDocument();
     await userEvent.click(await screen.findByRole('button', { name: 'a.json' }));
     await waitFor(() => expect(documentsApi.inspect).toHaveBeenCalledWith(selected, '/a.json'));
@@ -59,7 +63,7 @@ describe('Documents workspace', () => {
     render(<DocumentsWorkspace active connection={connection} />);
     await userEvent.click(await screen.findByText('Could not load databases'));
     expect(screen.getByText('Discovery unavailable')).toBeVisible();
-    expect(screen.getByLabelText('Document database')).toHaveValue('Content');
+    expect(within(screen.getByRole('group', { name: 'Document databases' })).getByRole('button', { name: 'Content' })).toHaveAttribute('aria-pressed', 'true');
     expect(await screen.findByRole('button', { name: 'Expand /orders/' })).toBeInTheDocument();
   });
 
@@ -185,11 +189,43 @@ describe('Documents workspace', () => {
       data: ['Documents', 'FS', 'FS-content', 'FS-modules', 'FS-schemas', 'FS-triggers', 'FS2-content', 'Other-content', 'Security'],
     });
     render(<DocumentsWorkspace active connection={appConnection} />);
-    await screen.findByRole('option', { name: 'FS-modules' });
-    const selector = screen.getByLabelText('Document database');
-    expect(within(selector).getAllByRole('option').map(option => option.textContent)).toEqual([
+    await screen.findByRole('button', { name: 'FS-modules' });
+    const databases = screen.getByRole('group', { name: 'Document databases' });
+    expect(within(databases).getAllByRole('button').map(button => button.textContent)).toEqual([
       'Documents', 'FS', 'FS-content', 'FS-modules', 'FS-schemas', 'FS-triggers',
     ]);
+  });
+
+  it('paginates expanded folders and searches URIs with wildcards 100 per page', async () => {
+    vi.mocked(documentsApi.browse).mockImplementation(async (_, prefix, cursor) => {
+      if (prefix === '') return { entries: [{ uri: '/orders/', name: '/orders/', kind: 'folder' }], nextCursor: null };
+      if (!cursor) return { entries: [{ uri: '/orders/001.json', name: '001.json', kind: 'document' }], nextCursor: { start: '/orders/001.json', exclusive: true } };
+      return { entries: [{ uri: '/orders/101.json', name: '101.json', kind: 'document' }], nextCursor: null };
+    });
+    vi.mocked(documentsApi.searchUris)
+      .mockResolvedValueOnce({ uris: ['/orders/001.json'], hasMore: true, offset: 0 })
+      .mockResolvedValueOnce({ uris: ['/orders/101.json'], hasMore: false, offset: 100 });
+
+    render(<DocumentsWorkspace active connection={connection} />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Expand /orders/' }));
+    expect(await screen.findByRole('button', { name: '001.json' })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Next paths in /orders/' }));
+    expect(await screen.findByRole('button', { name: '101.json' })).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText('Search URIs'), { target: { value: '*orders*.json' } });
+    await userEvent.click(screen.getByRole('button', { name: 'Search' }));
+    expect(await screen.findByRole('button', { name: '/orders/001.json' })).toBeInTheDocument();
+    expect(documentsApi.searchUris).toHaveBeenCalledWith(connection, '*orders*.json', 0, { mode: 'any', collections: [] });
+
+    await userEvent.click(screen.getByRole('button', { name: 'Next URI matches' }));
+    expect(await screen.findByRole('button', { name: '/orders/101.json' })).toBeInTheDocument();
+    expect(documentsApi.searchUris).toHaveBeenLastCalledWith(connection, '*orders*.json', 100, { mode: 'any', collections: [] });
+
+    await userEvent.click(screen.getByRole('button', { name: '/orders/101.json' }));
+    await waitFor(() => expect(documentsApi.inspect).toHaveBeenCalledWith(connection, '/orders/101.json'));
+
+    await userEvent.click(screen.getByRole('button', { name: 'Clear URI search' }));
+    expect(await screen.findByRole('button', { name: 'Expand /orders/' })).toBeInTheDocument();
   });
 
   it('matches app server prefixes with suffixes and falls back cleanly when no app is selected', () => {

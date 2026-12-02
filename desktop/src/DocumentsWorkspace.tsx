@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { ChevronDown, ChevronLeft, ChevronRight, FileText, Folder, FolderOpen, RefreshCw, Trash2, ScanSearch, X } from 'lucide-react';
 import { api, errorMessage, type Connection } from './api';
 import { useHostCapture } from './host-capture';
-import { documentsApi, readCollectionSets, type CollectionFilter, type CollectionSet, type DocumentDetail, type DocumentPage, type CollectionPage, type UriCursor } from './documents-api';
+import { documentsApi, readCollectionSets, type CollectionFilter, type CollectionSet, type DocumentDetail, type DocumentPage, type CollectionPage, type UriCursor, type UriSearchPage } from './documents-api';
 import { DocumentViewer } from './DocumentViewer';
 import { SidebarResizeHandle } from './SidebarResizeHandle';
 import { useSessionKey, useSessionState } from './workbench-sessions';
@@ -121,6 +121,9 @@ function DocumentExplorer({ connection, sidebarWidth, onResize, databases, onDat
   const [deleting, setDeleting] = useState(false);
   const [treeError, setTreeError] = useState('');
   const [viewerDirty, setViewerDirty] = useState(false);
+  const [searchInput, setSearchInput] = useSessionState(stateKey + ':searchInput', '');
+  const [searchQuery, setSearchQuery] = useSessionState(stateKey + ':searchQuery', '');
+  const [searchPage, setSearchPage] = useSessionState(stateKey + ':searchPage', 0);
   useEffect(() => { onDirtyChange?.(viewerDirty); }, [viewerDirty, onDirtyChange]);
   useEffect(() => () => { onDirtyChange?.(false); }, [onDirtyChange]);
 
@@ -146,6 +149,7 @@ function DocumentExplorer({ connection, sidebarWidth, onResize, databases, onDat
     if (!await confirmDiscardIfDirty()) return;
     setViewerDirty(false);
     setFilter(next);
+    setSearchPage(0);
     setUri('');
   }
 
@@ -187,7 +191,26 @@ function DocumentExplorer({ connection, sidebarWidth, onResize, databases, onDat
   const treeKey = JSON.stringify([filter, focus]);
   return <>
     <aside className="document-explorer" aria-label="Document explorer">
-      <div className="document-explorer-heading"><div><strong>Documents</strong><span>{connection.appServer ? `${connection.server} · ${connection.appServer}` : connection.server}</span><select aria-label="Document database" value={connection.database} onChange={event => onDatabaseChange(event.target.value)}>{databases.map(database => <option key={database} value={database}>{database}</option>)}</select></div><button aria-label="Refresh documents" title="Refresh documents and collections" onClick={() => { void refresh(); }}><RefreshCw size={15} /></button></div>
+      <div className="document-explorer-heading">
+        <div>
+          <strong>Documents</strong>
+          <span>{connection.appServer ? `${connection.server} · ${connection.appServer}` : connection.server}</span>
+          <div className="document-databases" role="group" aria-label="Document databases">
+            {databases.map(database => (
+              <button
+                key={database}
+                type="button"
+                aria-pressed={connection.database === database}
+                title={database}
+                onClick={() => onDatabaseChange(database)}
+              >
+                {database}
+              </button>
+            ))}
+          </div>
+        </div>
+        <button aria-label="Refresh documents" title="Refresh documents and collections" onClick={() => { void refresh(); }}><RefreshCw size={15} /></button>
+      </div>
       {catalogError && <div className="document-warning">
         <details>
           <summary>Could not load databases</summary>
@@ -197,10 +220,49 @@ function DocumentExplorer({ connection, sidebarWidth, onResize, databases, onDat
         <button onClick={retryCatalog}>Retry database discovery</button>
       </div>}
       <CollectionSets connection={connection} filter={filter} revision={revision} onChange={next => { void changeFilter(next); }} />
-      <div className="document-tree-heading"><strong>URI PATHS</strong><span>100 per page</span></div>
+      <form className="document-uri-search" onSubmit={event => { event.preventDefault(); const trimmed = searchInput.trim(); setSearchQuery(trimmed); setSearchPage(0); }}>
+        <input
+          aria-label="Search URIs"
+          placeholder="URI wildcard (e.g. *order*.json)…"
+          value={searchInput}
+          onChange={event => setSearchInput(event.target.value)}
+        />
+        <button type="submit" disabled={!searchInput.trim()}>Search</button>
+        {(searchQuery || searchInput) && (
+          <button
+            type="button"
+            aria-label="Clear URI search"
+            title="Clear URI search"
+            onClick={() => { setSearchInput(''); setSearchQuery(''); setSearchPage(0); }}
+          >
+            <X size={13} />
+          </button>
+        )}
+      </form>
+      <div className="document-tree-heading"><strong>{searchQuery ? 'URI MATCHES' : 'URI PATHS'}</strong><span>100 per page</span></div>
       {treeError && <div className="document-error" role="alert">{treeError}<button onClick={() => setTreeError('')}>Dismiss</button></div>}
       {deleting && <p className="document-hint" role="status">Deleting documents…</p>}
-      <div className="document-tree">{focus && <div className="document-path-row focused-path"><span title={focus}><FolderOpen size={14}/>{focus}</span><button className="document-path-action" aria-label={`Unfocus ${focus}`} title="Show all paths" onClick={() => { void focusPath(''); }} disabled={deleting}><ScanSearch size={14}/></button><button className="document-path-action" aria-label={`Delete folder ${focus}`} title="Delete folder and all documents" onClick={() => void remove(focus, true)} disabled={deleting}><Trash2 size={14}/></button></div>}<UriBranch key={treeKey} connection={connection} prefix={focus} filter={filter} revision={revision} selected={uri} onSelect={next => { void selectUri(next); }} onFocus={path => { void focusPath(path); }} onDelete={remove} disabled={deleting} /></div>
+      <div className="document-tree">
+        {searchQuery ? (
+          <UriSearchResults
+            connection={connection}
+            pattern={searchQuery}
+            page={searchPage}
+            onPageChange={setSearchPage}
+            filter={filter}
+            revision={revision}
+            selected={uri}
+            onSelect={next => { void selectUri(next); }}
+            onDelete={remove}
+            disabled={deleting}
+          />
+        ) : (
+          <>
+            {focus && <div className="document-path-row focused-path"><span title={focus}><FolderOpen size={14}/>{focus}</span><button className="document-path-action" aria-label={`Unfocus ${focus}`} title="Show all paths" onClick={() => { void focusPath(''); }} disabled={deleting}><ScanSearch size={14}/></button><button className="document-path-action" aria-label={`Delete folder ${focus}`} title="Delete folder and all documents" onClick={() => void remove(focus, true)} disabled={deleting}><Trash2 size={14}/></button></div>}
+            <UriBranch key={treeKey} connection={connection} prefix={focus} filter={filter} revision={revision} selected={uri} onSelect={next => { void selectUri(next); }} onFocus={path => { void focusPath(path); }} onDelete={remove} disabled={deleting} />
+          </>
+        )}
+      </div>
     </aside>
     <SidebarResizeHandle width={sidebarWidth} onChange={onResize} label="Resize documents sidebar" defaultWidth={360} />
     <main className="document-viewer" aria-label="Document viewer" aria-busy={loading}>
@@ -234,15 +296,100 @@ function UriBranch({ connection, prefix, filter, revision, selected, onSelect, o
       .catch(reason => { if (alive) setError(errorMessage(reason)); }).finally(() => { if (alive) setLoading(false); });
     return () => { alive = false; };
   }, [connection, prefix, cursor, filter, retry, revision]);
+  const hasPaging = Boolean(page && (cursors.length > 1 || page.nextCursor));
+  const renderPagination = (position: 'top' | 'bottom') => page && hasPaging && (
+    <div className={`document-pagination ${position === 'top' ? 'document-pagination-top' : ''}`}>
+      <button
+        aria-label={position === 'top' ? `Previous paths in ${prefix || 'root'}` : `Previous paths at bottom of ${prefix || 'root'}`}
+        disabled={loading || cursors.length === 1}
+        onClick={() => { setPage(null); setExpanded([]); setCursors(old => old.slice(0, -1)); }}
+      >
+        <ChevronLeft size={13} /> Prev
+      </button>
+      <span>Page {cursors.length} · {page.entries.length} entries</span>
+      <button
+        aria-label={position === 'top' ? `Next paths in ${prefix || 'root'}` : `Next paths at bottom of ${prefix || 'root'}`}
+        disabled={loading || !page.nextCursor}
+        onClick={() => { setPage(null); setExpanded([]); setCursors(old => [...old, page.nextCursor]); }}
+      >
+        Next <ChevronRight size={13} />
+      </button>
+    </div>
+  );
   return <div className="document-branch" aria-busy={loading}>
     {loading && !page ? <p className="document-hint" role="status">Loading paths…</p> : error ? <div className="document-error" role="alert">{error}<button onClick={() => setRetry(value => value + 1)}>Retry paths</button></div> :
-      page && <><ul aria-label={prefix || 'Top level URI paths'}>{page.entries.map(entry => <li key={`${entry.kind}:${entry.uri}`}>
+      page && <>{renderPagination('top')}<ul aria-label={prefix || 'Top level URI paths'}>{page.entries.map(entry => <li key={`${entry.kind}:${entry.uri}`}>
         {entry.kind === 'folder' ? <><div className="document-path-row"><button className="document-path folder" aria-label={`Expand ${entry.uri}`} aria-expanded={expanded.includes(entry.uri)} title={entry.uri} onClick={() => setExpanded(old => old.includes(entry.uri) ? old.filter(path => path !== entry.uri) : [...old, entry.uri])}>
           {expanded.includes(entry.uri) ? <ChevronDown size={12} /> : <ChevronRight size={12} />}{expanded.includes(entry.uri) ? <FolderOpen size={14} /> : <Folder size={14} />}<span>{entry.name}</span></button><button className="document-path-action" aria-label={`Focus ${entry.uri}`} title="Focus this folder" disabled={disabled} onClick={() => onFocus(entry.uri)}><ScanSearch size={14}/></button><button className="document-path-action" aria-label={`Delete folder ${entry.uri}`} title="Delete folder and all documents" disabled={disabled} onClick={() => onDelete(entry.uri, true)}><Trash2 size={14}/></button></div>
           {expanded.includes(entry.uri) && <UriBranch connection={connection} prefix={entry.uri} filter={filter} revision={revision} selected={selected} onSelect={onSelect} onFocus={onFocus} onDelete={onDelete} disabled={disabled} />}</> :
           <div className="document-path-row"><button className="document-path" aria-pressed={selected === entry.uri} title={entry.uri} onClick={() => onSelect(entry.uri)}><FileText size={14} /><span>{entry.name}</span></button><button className="document-path-action" aria-label={`Delete document ${entry.uri}`} title="Delete document" disabled={disabled} onClick={() => onDelete(entry.uri, false)}><Trash2 size={14}/></button></div>}
       </li>)}</ul>{!page.entries.length && <p className="document-hint">{filter.collections.length ? 'No documents match this collection set.' : 'No documents in this path.'}</p>}
-        {(cursors.length > 1 || page.nextCursor) && <div className="document-pagination"><button aria-label={`Previous paths in ${prefix || 'root'}`} disabled={loading || cursors.length === 1} onClick={() => { setPage(null); setExpanded([]); setCursors(old => old.slice(0, -1)); }}><ChevronLeft size={14} /></button><span>Page {cursors.length} · {page.entries.length} entries</span><button aria-label={`Next paths in ${prefix || 'root'}`} disabled={loading || !page.nextCursor} onClick={() => { setPage(null); setExpanded([]); setCursors(old => [...old, page.nextCursor]); }}><ChevronRight size={14} /></button></div>}</>}
+        {renderPagination('bottom')}</>}
+  </div>;
+}
+
+function UriSearchResults({ connection, pattern, page, onPageChange, filter, revision, selected, onSelect, onDelete, disabled }: {
+  connection: Connection; pattern: string; page: number; onPageChange: (next: number) => void;
+  filter: CollectionFilter; revision: number; selected: string; onSelect: (uri: string) => void;
+  onDelete: (uri: string, folder: boolean) => void; disabled: boolean;
+}) {
+  const [results, setResults] = useState<UriSearchPage | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [retry, setRetry] = useState(0);
+  useEffect(() => {
+    let alive = true;
+    setLoading(true); setError('');
+    void documentsApi.searchUris(connection, pattern, page * 100, filter).then(value => {
+      if (!alive) return;
+      if (!value.uris.length && page > 0) { onPageChange(page - 1); return; }
+      setResults(value);
+    })
+      .catch(reason => { if (alive) setError(errorMessage(reason)); })
+      .finally(() => { if (alive) setLoading(false); });
+    return () => { alive = false; };
+  }, [connection, pattern, page, filter, revision, retry, onPageChange]);
+  const hasPaging = Boolean(results && (page > 0 || results.hasMore));
+  const renderPagination = (position: 'top' | 'bottom') => results && hasPaging && (
+    <div className={`document-pagination ${position === 'top' ? 'document-pagination-top' : ''}`}>
+      <button
+        aria-label={position === 'top' ? 'Previous URI matches' : 'Previous URI matches at bottom'}
+        disabled={loading || page === 0}
+        onClick={() => { setResults(null); onPageChange(Math.max(0, page - 1)); }}
+      >
+        <ChevronLeft size={13} /> Prev
+      </button>
+      <span>Page {page + 1} · {results.uris.length} matches</span>
+      <button
+        aria-label={position === 'top' ? 'Next URI matches' : 'Next URI matches at bottom'}
+        disabled={loading || !results.hasMore}
+        onClick={() => { setResults(null); onPageChange(page + 1); }}
+      >
+        Next <ChevronRight size={13} />
+      </button>
+    </div>
+  );
+  return <div className="document-branch" aria-busy={loading}>
+    {loading && !results ? <p className="document-hint" role="status">Searching URIs…</p> : error ? <div className="document-error" role="alert">{error}<button onClick={() => setRetry(value => value + 1)}>Retry search</button></div> :
+      results && <>
+        {renderPagination('top')}
+        <ul aria-label="URI search matches">
+          {results.uris.map(matchUri => (
+            <li key={matchUri}>
+              <div className="document-path-row">
+                <button className="document-path document-search-match" aria-pressed={selected === matchUri} title={matchUri} onClick={() => onSelect(matchUri)}>
+                  <FileText size={14} /><span>{matchUri}</span>
+                </button>
+                <button className="document-path-action" aria-label={`Delete document ${matchUri}`} title="Delete document" disabled={disabled} onClick={() => onDelete(matchUri, false)}>
+                  <Trash2 size={14} />
+                </button>
+              </div>
+            </li>
+          ))}
+        </ul>
+        {!results.uris.length && <p className="document-hint">No URIs match "{pattern}".</p>}
+        {renderPagination('bottom')}
+      </>}
   </div>;
 }
 

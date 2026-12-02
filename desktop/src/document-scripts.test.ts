@@ -1,5 +1,6 @@
 import browse from '../src-tauri/src/documents/browse.sjs?raw';
 import collections from '../src-tauri/src/documents/collections.sjs?raw';
+import searchUrisScript from '../src-tauri/src/documents/search_uris.sjs?raw';
 import inspect from '../src-tauri/src/documents/inspect.sjs?raw';
 import saveScript from '../src-tauri/src/documents/save.sjs?raw';
 import deleteScript from '../src-tauri/src/documents/delete.sjs?raw';
@@ -177,5 +178,57 @@ describe('document saving', () => {
     expect(() => runSave({ uri: '/bin', content: 'abc', expectedTimestamp: null }, 'BINARY')).toThrow(/Only XML, JSON, and text/);
     expect(() => runSave({ uri: '/missing', content: '{}', expectedTimestamp: null }, 'JSON', '123', false)).toThrow(/no longer exists/);
     expect(() => runSave({ uri: '/doc', content: '{}', expectedTimestamp: '100' }, 'JSON', '200')).toThrow(/modified since it was opened/);
+  });
+});
+
+describe('URI wildcard search', () => {
+  function runSearch(input: { pattern: string; offset: number; filter: { collections: string[]; mode: string } }, documents: { uri: string; collections: string[] }[]) {
+    type Query = (doc: typeof documents[number]) => boolean;
+    const wildcardToRegex = (pattern: string) => new RegExp(
+      '^' + pattern.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.') + '$',
+      'i',
+    );
+    const cts = {
+      collectionQuery: (uri: string): Query => doc => doc.collections.includes(uri),
+      andQuery: (queries: Query[]): Query => doc => queries.every(q => q(doc)),
+      orQuery: (queries: Query[]): Query => doc => queries.some(q => q(doc)),
+      trueQuery: (): Query => () => true,
+      uriMatch: (pattern: string, options: string[], query: Query) => {
+        const regex = wildcardToRegex(pattern);
+        const limitOpt = options.find(opt => opt.startsWith('limit='));
+        const limit = limitOpt ? Number(limitOpt.slice(6)) : Infinity;
+        return documents
+          .filter(doc => regex.test(doc.uri) && query(doc))
+          .map(doc => doc.uri)
+          .sort()
+          .slice(0, limit);
+      },
+    };
+    const fn = {
+      subsequence: (seq: string[], start: number, length: number) => seq.slice(start - 1, start - 1 + length),
+    };
+    const execute = new Function('input', 'cts', 'fn', searchUrisScript.replace(/JSON.stringify\(/, 'return JSON.stringify('));
+    return JSON.parse(execute(input, cts, fn));
+  }
+
+  it('matches wildcards and plain substrings with 100-per-page pagination and collection filters', () => {
+    const documents = [
+      ...Array.from({ length: 105 }, (_, i) => ({ uri: `/orders/item-${String(i).padStart(3, '0')}.json`, collections: ['sales'] })),
+      { uri: '/orders/excluded.xml', collections: ['sales'] },
+      { uri: '/archive/item-999.json', collections: ['other'] },
+    ];
+    const page1 = runSearch({ pattern: '*item-*.json', offset: 0, filter: { collections: ['sales'], mode: 'any' } }, documents);
+    expect(page1.uris).toHaveLength(100);
+    expect(page1.uris[0]).toBe('/orders/item-000.json');
+    expect(page1.hasMore).toBe(true);
+
+    const page2 = runSearch({ pattern: '*item-*.json', offset: 100, filter: { collections: ['sales'], mode: 'any' } }, documents);
+    expect(page2.uris).toHaveLength(5);
+    expect(page2.uris[0]).toBe('/orders/item-100.json');
+    expect(page2.hasMore).toBe(false);
+
+    const plain = runSearch({ pattern: 'excluded', offset: 0, filter: { collections: [], mode: 'any' } }, documents);
+    expect(plain.uris).toEqual(['/orders/excluded.xml']);
+    expect(plain.hasMore).toBe(false);
   });
 });

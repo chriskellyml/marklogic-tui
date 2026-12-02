@@ -78,6 +78,27 @@ pub async fn browse_collections(
 }
 
 #[tauri::command]
+pub async fn search_document_uris(
+    connection: Connection,
+    pattern: String,
+    offset: usize,
+    filter: CollectionFilter,
+) -> Result<Value, String> {
+    if filter.collections.len() > 100 {
+        return Err("Choose at most 100 collections per set".into());
+    }
+    if pattern.trim().is_empty() {
+        return Err("Enter a URI pattern to search".into());
+    }
+    evaluate(
+        connection,
+        json!({"pattern": pattern, "offset": offset, "filter": filter}),
+        include_str!("documents/search_uris.sjs"),
+    )
+    .await
+}
+
+#[tauri::command]
 pub async fn inspect_document(connection: Connection, uri: String) -> Result<Value, String> {
     evaluate(
         connection,

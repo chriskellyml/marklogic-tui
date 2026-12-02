@@ -42,6 +42,7 @@ pub fn run() {
             corbi::corbi_stop,
             documents::browse_documents,
             documents::browse_collections,
+            documents::search_document_uris,
             documents::inspect_document,
             documents::save_document,
             documents::delete_document_path,
