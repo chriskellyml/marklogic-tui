@@ -1,0 +1,42 @@
+# Branching: 
+
+  Trunk based development is supposedly the right way but I think it woudl be very disruptive to force that on any team. I also can't see a team giving that up
+
+# MarkLogic and down time
+
+  - Fully separate the "infra" parts of deployment from the code parts in shared environments 
+  - Disable use of CMA
+  - Creation of App servers
+  - Modifying data topology - e.g. moving forests (no longer allowed)
+  - Accientally changing settings (e.g. changing rebalancing settings)
+  - Loading TDE schemas
+  - Creation of some kinds of indexes that affect a lot of existing data
+  - Coordinated release to ACC and to PRD
+    - shared schedule where potential disruptions are also flagged
+  - Ideally we should disable the ml-gradle commands that can do this for users using a plugin and allow the DBA's to have those rights and perhaps automatically check the status each night or make cluster wide changes in the evenings.
+
+  - gradle has a swith -Pignore to remove risky commands in shared environmetns
+
+  - Ultimately, we still have some work to do to completely separate shared platform management and what teams can do.
+
+# Independent releases. 
+  - can we "pre-release" marklogic?
+  - Perhaps one could deploy to alternating app servers on different ports and switch over.
+  - A lot of this coudl be fixed by having a 2 or 3 part release process
+  - 1. deploy infra changes in the rare cases there are some 
+    - e.g. rebalance forests and rebalance, add indexes, create or modify app servers up-front or over night
+    - for very time consuming processes this cna be done on a Friday evening so it can be monitor or run more aggresively over the weekend
+  - 2. make the regular deployment
+  - 3. retire any old indexes, app servers, databases and forests later
+  - However, can we just make sure that 
+
+# Cross platform release reliability
+  - What goes wrong right now?
+  - How is akiva tested?
+  - It'd deeply integrated into security
+
+
+# Release coordination
+
+  - OTP pipeline can be improved to at least install all the OTP components.
+  - Can we have a visible schedule and indicate whether a release has any topology changes, app server adjustements, 

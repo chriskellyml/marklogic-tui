@@ -10,7 +10,7 @@ import './documents.css';
 
 const emptyFilter: CollectionFilter = { collections: [], mode: 'any' };
 
-export function DocumentsWorkspace({ active, connection }: { active: boolean; connection: Connection }) {
+export function DocumentsWorkspace({ active, connection, onDirty }: { active: boolean; connection: Connection; onDirty?: (dirty: boolean) => void }) {
   const widthKey = useSessionKey('workbench.documents-sidebar-width');
   const [visited, setVisited] = useState(active);
   const [sidebarWidth, setSidebarWidth] = useState(() => {
@@ -26,23 +26,89 @@ export function DocumentsWorkspace({ active, connection }: { active: boolean; co
   useEffect(() => { if (active) setVisited(true); }, [active]);
   return <section className="documents-workspace" hidden={!active} aria-label="Documents workspace" style={{gridTemplateColumns: `${sidebarWidth}px 6px minmax(0,1fr)`}}>
     {visited && (connection.server && connection.database.trim() ?
-      <DatabaseExplorer key={JSON.stringify(connection)} active={active} connection={connection} sidebarWidth={sidebarWidth} onResize={resizeSidebar} /> :
+      <DatabaseExplorer key={JSON.stringify(connection)} active={active} connection={connection} sidebarWidth={sidebarWidth} onResize={resizeSidebar} onDirty={onDirty} /> :
       <p className="document-empty">Choose a server and database in the connection menu to explore documents.</p>)}
   </section>;
 }
 
-function DatabaseExplorer({ active, connection, sidebarWidth, onResize }: { active: boolean; connection: Connection; sidebarWidth: number; onResize: (width: number) => void }) {
-  const [database, setDatabase] = useState(connection.database);
-  const selectedConnection = useMemo(() => ({ ...connection, database }), [connection, database]);
-  const catalog = useHostCapture(active, connection, api.listDatabases);
-  const databases = [...new Set([database, connection.database, ...(catalog.capture?.data ?? [])])];
-  return <DocumentExplorer key={JSON.stringify(selectedConnection)} connection={selectedConnection} sidebarWidth={sidebarWidth} onResize={onResize}
-    databases={databases} onDatabaseChange={setDatabase} catalogError={catalog.error?.message} retryCatalog={catalog.refresh} />;
+function matchesAppPrefix(databaseName: string, prefix: string): boolean {
+  const db = databaseName.toLowerCase();
+  const target = prefix.toLowerCase();
+  return db === target || (db.startsWith(target) && /[-_\s]/.test(db[target.length]));
 }
 
-function DocumentExplorer({ connection, sidebarWidth, onResize, databases, onDatabaseChange, catalogError, retryCatalog }: {
+function prefixCandidates(name: string, includeFull: boolean): string[] {
+  const trimmed = name.trim();
+  if (!trimmed) return [];
+  const candidates: string[] = includeFull ? [trimmed] : [];
+  for (let i = trimmed.length - 1; i > 0; i--) {
+    if (/[-_\s]/.test(trimmed[i])) {
+      const candidate = trimmed.slice(0, i).trim();
+      if (candidate && !candidates.includes(candidate)) candidates.push(candidate);
+    }
+  }
+  return candidates;
+}
+
+export function appDatabases(connection: Connection, catalog: string[], selectedDatabase = connection.database): string[] {
+  const appServer = connection.appServer?.trim() ?? '';
+  let related: string[] = [];
+
+  if (appServer) {
+    for (const candidate of prefixCandidates(appServer, true)) {
+      const matches = catalog.filter(name => matchesAppPrefix(name, candidate));
+      if (matches.length) {
+        related = matches;
+        break;
+      }
+    }
+  }
+
+  if (!related.length) {
+    const dbCandidates = prefixCandidates(connection.database, false);
+    if (dbCandidates.length) {
+      for (const candidate of dbCandidates) {
+        const matches = catalog.filter(name => matchesAppPrefix(name, candidate));
+        if (matches.length) {
+          related = matches;
+          break;
+        }
+      }
+    } else if (!appServer) {
+      related = catalog;
+    }
+  }
+
+  const ordered = [...new Set([connection.database, ...related])];
+  if (selectedDatabase && !ordered.includes(selectedDatabase)) ordered.push(selectedDatabase);
+  return ordered;
+}
+
+function DatabaseExplorer({ active, connection, sidebarWidth, onResize, onDirty }: {
+  active: boolean; connection: Connection; sidebarWidth: number; onResize: (width: number) => void; onDirty?: (dirty: boolean) => void;
+}) {
+  const [database, setDatabase] = useState(connection.database);
+  const [dirty, setDirty] = useState(false);
+  const selectedConnection = useMemo(() => ({ ...connection, database }), [connection, database]);
+  const catalog = useHostCapture(active, connection, api.listDatabases);
+  const databases = useMemo(() => appDatabases(connection, catalog.capture?.data ?? [], database), [connection, catalog.capture?.data, database]);
+  useEffect(() => { onDirty?.(dirty); }, [dirty, onDirty]);
+  useEffect(() => () => { onDirty?.(false); }, [onDirty]);
+  async function changeDatabase(next: string) {
+    if (next === database) return;
+    if (dirty && !await api.discardChanges()) return;
+    setDirty(false);
+    setDatabase(next);
+  }
+  return <DocumentExplorer key={JSON.stringify(selectedConnection)} connection={selectedConnection} sidebarWidth={sidebarWidth} onResize={onResize}
+    databases={databases} onDatabaseChange={next => { void changeDatabase(next); }} catalogError={catalog.error?.message} retryCatalog={catalog.refresh}
+    onDirtyChange={setDirty} />;
+}
+
+function DocumentExplorer({ connection, sidebarWidth, onResize, databases, onDatabaseChange, catalogError, retryCatalog, onDirtyChange }: {
   connection: Connection; sidebarWidth: number; onResize: (width: number) => void; databases: string[];
   onDatabaseChange: (database: string) => void; catalogError?: string; retryCatalog: () => void;
+  onDirtyChange?: (dirty: boolean) => void;
 }) {
   const stateKey = `documents:${JSON.stringify(connection)}`;
   const [filter, setFilter] = useSessionState<CollectionFilter>(stateKey + ':filter', emptyFilter);
@@ -54,13 +120,44 @@ function DocumentExplorer({ connection, sidebarWidth, onResize, databases, onDat
   const [focus, setFocus] = useSessionState(stateKey + ':folder', '');
   const [deleting, setDeleting] = useState(false);
   const [treeError, setTreeError] = useState('');
+  const [viewerDirty, setViewerDirty] = useState(false);
+  useEffect(() => { onDirtyChange?.(viewerDirty); }, [viewerDirty, onDirtyChange]);
+  useEffect(() => () => { onDirtyChange?.(false); }, [onDirtyChange]);
+
+  async function confirmDiscardIfDirty() {
+    if (!viewerDirty) return true;
+    return api.discardChanges();
+  }
+
+  async function selectUri(next: string) {
+    if (next === uri) return;
+    if (!await confirmDiscardIfDirty()) return;
+    setViewerDirty(false);
+    setUri(next);
+  }
+
+  async function refresh() {
+    if (!await confirmDiscardIfDirty()) return;
+    setViewerDirty(false);
+    setRevision(value => value + 1);
+  }
+
+  async function changeFilter(next: CollectionFilter) {
+    if (!await confirmDiscardIfDirty()) return;
+    setViewerDirty(false);
+    setFilter(next);
+    setUri('');
+  }
+
   async function remove(path: string, folder: boolean) {
     if (deleting) return;
+    const affectsOpen = Boolean(uri && (folder ? uri.startsWith(path) : uri === path));
+    if (affectsOpen && !await confirmDiscardIfDirty()) return;
     setDeleting(true); setTreeError('');
     try {
       if (!await documentsApi.confirmDelete(connection, path, folder)) return;
       await documentsApi.delete(connection, path, folder);
-      if (uri && (folder ? uri.startsWith(path) : uri === path)) setUri('');
+      if (affectsOpen) { setViewerDirty(false); setUri(''); }
       if (folder && focus.startsWith(path)) setFocus('');
       setRevision(value => value + 1);
     } catch (reason) {
@@ -69,13 +166,20 @@ function DocumentExplorer({ connection, sidebarWidth, onResize, databases, onDat
       setRevision(value => value + 1);
     } finally { setDeleting(false); }
   }
-  function focusPath(path: string) {
+  async function focusPath(path: string) {
+    if (path && uri && !uri.startsWith(path) && !await confirmDiscardIfDirty()) return;
     setFocus(path);
-    if (path && uri && !uri.startsWith(path)) setUri('');
+    if (path && uri && !uri.startsWith(path)) { setViewerDirty(false); setUri(''); }
+  }
+  async function saveDocument(content: string) {
+    if (!document) return;
+    await documentsApi.save(connection, document.uri, content, document.timestamp);
+    const updated = await documentsApi.inspect(connection, document.uri);
+    setDocument(updated);
   }
   useEffect(() => {
     let alive = true;
-    setDocument(null); setError(''); setLoading(Boolean(uri));
+    setDocument(null); setError(''); setLoading(Boolean(uri)); setViewerDirty(false);
     if (uri) void documentsApi.inspect(connection, uri).then(value => { if (alive) setDocument(value); })
       .catch(reason => { if (alive) setError(errorMessage(reason)); }).finally(() => { if (alive) setLoading(false); });
     return () => { alive = false; };
@@ -83,7 +187,7 @@ function DocumentExplorer({ connection, sidebarWidth, onResize, databases, onDat
   const treeKey = JSON.stringify([filter, focus]);
   return <>
     <aside className="document-explorer" aria-label="Document explorer">
-      <div className="document-explorer-heading"><div><strong>Documents</strong><span>{connection.server}</span><select aria-label="Document database" value={connection.database} onChange={event => onDatabaseChange(event.target.value)}>{databases.map(database => <option key={database} value={database}>{database}</option>)}</select></div><button aria-label="Refresh documents" title="Refresh documents and collections" onClick={() => setRevision(value => value + 1)}><RefreshCw size={15} /></button></div>
+      <div className="document-explorer-heading"><div><strong>Documents</strong><span>{connection.appServer ? `${connection.server} · ${connection.appServer}` : connection.server}</span><select aria-label="Document database" value={connection.database} onChange={event => onDatabaseChange(event.target.value)}>{databases.map(database => <option key={database} value={database}>{database}</option>)}</select></div><button aria-label="Refresh documents" title="Refresh documents and collections" onClick={() => { void refresh(); }}><RefreshCw size={15} /></button></div>
       {catalogError && <div className="document-warning">
         <details>
           <summary>Could not load databases</summary>
@@ -92,16 +196,16 @@ function DocumentExplorer({ connection, sidebarWidth, onResize, databases, onDat
         </details>
         <button onClick={retryCatalog}>Retry database discovery</button>
       </div>}
-      <CollectionSets connection={connection} filter={filter} revision={revision} onChange={next => { setFilter(next); setUri(''); }} />
+      <CollectionSets connection={connection} filter={filter} revision={revision} onChange={next => { void changeFilter(next); }} />
       <div className="document-tree-heading"><strong>URI PATHS</strong><span>100 per page</span></div>
       {treeError && <div className="document-error" role="alert">{treeError}<button onClick={() => setTreeError('')}>Dismiss</button></div>}
       {deleting && <p className="document-hint" role="status">Deleting documents…</p>}
-      <div className="document-tree">{focus && <div className="document-path-row focused-path"><span title={focus}><FolderOpen size={14}/>{focus}</span><button className="document-path-action" aria-label={`Unfocus ${focus}`} title="Show all paths" onClick={() => focusPath('')} disabled={deleting}><ScanSearch size={14}/></button><button className="document-path-action" aria-label={`Delete folder ${focus}`} title="Delete folder and all documents" onClick={() => void remove(focus, true)} disabled={deleting}><Trash2 size={14}/></button></div>}<UriBranch key={treeKey} connection={connection} prefix={focus} filter={filter} revision={revision} selected={uri} onSelect={setUri} onFocus={focusPath} onDelete={remove} disabled={deleting} /></div>
+      <div className="document-tree">{focus && <div className="document-path-row focused-path"><span title={focus}><FolderOpen size={14}/>{focus}</span><button className="document-path-action" aria-label={`Unfocus ${focus}`} title="Show all paths" onClick={() => { void focusPath(''); }} disabled={deleting}><ScanSearch size={14}/></button><button className="document-path-action" aria-label={`Delete folder ${focus}`} title="Delete folder and all documents" onClick={() => void remove(focus, true)} disabled={deleting}><Trash2 size={14}/></button></div>}<UriBranch key={treeKey} connection={connection} prefix={focus} filter={filter} revision={revision} selected={uri} onSelect={next => { void selectUri(next); }} onFocus={path => { void focusPath(path); }} onDelete={remove} disabled={deleting} /></div>
     </aside>
     <SidebarResizeHandle width={sidebarWidth} onChange={onResize} label="Resize documents sidebar" defaultWidth={360} />
     <main className="document-viewer" aria-label="Document viewer" aria-busy={loading}>
       {error ? <div className="document-error" role="alert">{error}<button onClick={() => setRevision(value => value + 1)}>Retry</button></div> : loading ? <p className="document-empty" role="status">Loading {uri}…</p> :
-        document ? <DocumentViewer stateKey={stateKey + ":viewer"} key={document.uri} document={document} /> : <div className="document-empty"><FileText size={32} /><strong>Explore your database</strong><p>Expand a URI path and select a document to view its content, collections, metadata and properties.</p></div>}
+        document ? <DocumentViewer stateKey={stateKey + ":viewer"} key={document.uri} document={document} onSave={saveDocument} onDirtyChange={setViewerDirty} /> : <div className="document-empty"><FileText size={32} /><strong>Explore your database</strong><p>Expand a URI path and select a document to view its content, collections, metadata and properties.</p></div>}
     </main>
   </>;
 }

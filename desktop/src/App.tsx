@@ -110,6 +110,7 @@ function Workbench({ session, sessions, focusSelector, changeIndex, reportStorag
   const [mlcpBusy, setMlcpBusy] = useState(false);
   const [serverDirty,setServerDirty]=useState(false);
   const [restDirty,setRestDirty]=useState(false);
+  const [documentsDirty,setDocumentsDirty]=useState(false);
   const [serverRevision,setServerRevision]=useState(0);
   const [serverSaving,setServerSaving]=useState(false);
   const [workspace, setWorkspace] = useState<Workspace | null>(null);
@@ -179,7 +180,7 @@ function Workbench({ session, sessions, focusSelector, changeIndex, reportStorag
   const busyRef = useRef(false);
   const dirty = source !== savedSource;
   const dirtyRef = useRef(dirty);
-  dirtyRef.current = corbiDirty || serverDirty || restDirty || tabs.some((tab)=>tab.source!==tab.savedSource);
+  dirtyRef.current = corbiDirty || serverDirty || restDirty || documentsDirty || tabs.some((tab)=>tab.source!==tab.savedSource);
   const locked = Boolean(busy) || loading || running || moduleBusy || switching;
   const server = workspace?.servers.find((s) => s.name === serverName);
   const queryLogPort=server?.appServers.find(endpoint=>endpoint.name===appServer)?.port.toString()??profileLogPort(server?.endpoint??'');
@@ -341,7 +342,7 @@ function Workbench({ session, sessions, focusSelector, changeIndex, reportStorag
     if (locked || busyRef.current || serverSaving || updating || mlcpBusy) return 'Wait for the current workspace operation to finish.';
     setSwitching(true);
     try {
-      if (serverDirty && !await api.discardChanges()) return 'Save your server settings before switching sessions.';
+      if ((serverDirty || documentsDirty) && !await api.discardChanges()) return 'Save your changes before switching sessions.';
       // Native query operations share a selected folder. Drain writes before changing it.
       for (const pending of autosave.current.values()) clearTimeout(pending.timer);
       autosave.current.clear();
@@ -643,7 +644,7 @@ function Workbench({ session, sessions, focusSelector, changeIndex, reportStorag
     <MlcpWorkspace active={screen === 'mlcp'} connection={connection} servers={workspace?.servers ?? []}
       busy={loading || switching || serverSaving || updating || mlcpBusy} onBusy={setMlcpBusy} />
     <CorbiWorkspace active={screen === 'corbi'} connection={connection} modulesDatabase={modulesDatabase} onDirty={setCorbiDirty}/>
-    <DocumentsWorkspace key={`documents:${serverRevision}`} active={screen === 'documents'} connection={connection} />
+    <DocumentsWorkspace key={`documents:${serverRevision}`} active={screen === 'documents'} connection={connection} onDirty={setDocumentsDirty} />
     <RestWorkspace modulesDatabase={modulesDatabase} active={screen === 'rest'} connection={connection} servers={workspace?.servers ?? []} onDirty={setRestDirty} onServer={selectServer} onAppServer={selectAppServer} serverRevision={serverRevision} />
     <LogsWorkspace sessionView="logs" key={serverRevision} active={screen === 'logs'} servers={workspace?.servers ?? []} connection={connection} disabled={locked}
       onServer={selectServer} onAppServer={selectAppServer} />

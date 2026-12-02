@@ -1,40 +1,57 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { DocumentsWorkspace } from './DocumentsWorkspace';
+import { DocumentsWorkspace, appDatabases } from './DocumentsWorkspace';
 import { documentsApi, type DocumentDetail } from './documents-api';
 import { api, type Connection } from './api';
 
-vi.mock('./documents-api', async original => ({ ...await original<typeof import('./documents-api')>(), documentsApi: { browse: vi.fn(), collections: vi.fn(), inspect: vi.fn(), delete: vi.fn(), confirmDelete: vi.fn() } }));
-vi.mock('./DocumentViewer', () => ({ DocumentViewer: ({ document }: { document: DocumentDetail }) => <div>{document.uri}<pre>{document.content}</pre><span>{JSON.stringify(document.metadata)}</span></div> }));
+vi.mock('./documents-api', async original => ({ ...await original<typeof import('./documents-api')>(), documentsApi: { browse: vi.fn(), collections: vi.fn(), inspect: vi.fn(), save: vi.fn(), delete: vi.fn(), confirmDelete: vi.fn() } }));
+vi.mock('./DocumentViewer', () => ({
+  DocumentViewer: ({ document, onSave, onDirtyChange }: { document: DocumentDetail; onSave?: (content: string) => Promise<void>; onDirtyChange?: (dirty: boolean) => void }) => (
+    <div>
+      {document.uri}
+      <pre>{document.content}</pre>
+      <span>{JSON.stringify(document.metadata)}</span>
+      {onSave && <button onClick={() => { void onSave('{"answer":43}'); }}>Mock save</button>}
+      {onDirtyChange && <button onClick={() => onDirtyChange(true)}>Mock dirty</button>}
+    </div>
+  ),
+}));
 const connection: Connection = { server: 'local', appServer: null, database: 'Content' };
 const detail = (uri: string): DocumentDetail => ({ uri, format: 'json', content: '{"answer":42}', collections: ['red'], metadata: { owner: 'team' }, properties: '', permissions: [], quality: 0, timestamp: '123', warnings: [] });
 
 beforeEach(() => {
   vi.resetAllMocks(); localStorage.clear();
   vi.spyOn(api, 'listDatabases').mockResolvedValue({ capturedAt: '2026-01-01', data: ['Content', 'Modules', 'Schemas', 'Triggers'] });
+  vi.spyOn(api, 'discardChanges').mockResolvedValue(true);
   vi.mocked(documentsApi.browse).mockResolvedValue({ entries: [{ uri: '/orders/', name: '/orders/', kind: 'folder' }], nextCursor: null });
   vi.mocked(documentsApi.collections).mockResolvedValue({ collections: ['red', 'blue'], next: null });
   vi.mocked(documentsApi.inspect).mockImplementation(async (_, uri) => detail(uri));
+  vi.mocked(documentsApi.save).mockResolvedValue({ saved: true });
   vi.mocked(documentsApi.confirmDelete).mockResolvedValue(true);
   vi.mocked(documentsApi.delete).mockResolvedValue({ deleted: 1 });
 });
 
 describe('Documents workspace', () => {
   it('switches the viewer database without changing the connection and directs actions to the selected database', async () => {
+    const appConnection = { ...connection, database: 'FS-content' };
+    vi.mocked(api.listDatabases).mockResolvedValue({ capturedAt: '2026-01-01', data: ['FS-content', 'FS-schemas', 'FS-modules', 'FS-triggers', 'FS-whatever', 'FS2-content', 'Other-content', 'Security'] });
     vi.mocked(documentsApi.browse).mockResolvedValue({ entries: [{ uri: '/a.json', name: 'a.json', kind: 'document' }], nextCursor: null });
-    render(<DocumentsWorkspace active connection={connection} />);
-    await screen.findByRole('option', { name: 'Schemas' });
+    render(<DocumentsWorkspace active connection={appConnection} />);
+    await screen.findByRole('option', { name: 'FS-schemas' });
+    const selector = screen.getByLabelText('Document database');
+    expect(within(selector).getAllByRole('option').map(option => option.textContent)).toEqual(['FS-content', 'FS-schemas', 'FS-modules', 'FS-triggers', 'FS-whatever']);
     await userEvent.click(await screen.findByRole('button', { name: 'a.json' }));
     await screen.findByText('{"answer":42}');
-    await userEvent.selectOptions(screen.getByLabelText('Document database'), 'Schemas');
-    const selected = { ...connection, database: 'Schemas' };
+    await userEvent.selectOptions(selector, 'FS-schemas');
+    const selected = { ...appConnection, database: 'FS-schemas' };
+    expect(screen.getByRole('option', { name: 'FS-modules' })).toBeInTheDocument();
     expect(within(screen.getByLabelText('Document viewer')).getByText('Explore your database')).toBeInTheDocument();
     await userEvent.click(await screen.findByRole('button', { name: 'a.json' }));
     await waitFor(() => expect(documentsApi.inspect).toHaveBeenCalledWith(selected, '/a.json'));
     await userEvent.click(screen.getByRole('button', { name: 'Delete document /a.json' }));
     await waitFor(() => expect(documentsApi.delete).toHaveBeenCalledWith(selected, '/a.json', false));
-    expect(connection.database).toBe('Content');
+    expect(appConnection.database).toBe('FS-content');
   });
 
   it('keeps the current database usable when database discovery fails', async () => {
@@ -159,6 +176,55 @@ describe('Documents workspace', () => {
     fireEvent.change(screen.getByLabelText('Collection prefix or URI'), { target: { value: 'exact/collection' } });
     await userEvent.click(screen.getByRole('button', { name: 'Add URI' }));
     await waitFor(() => expect(documentsApi.browse).toHaveBeenLastCalledWith(connection, '', null, { mode: 'any', collections: ['exact/collection'] }));
+  });
+
+  it('shows databases for the selected app even when the app uses the default database name', async () => {
+    const appConnection: Connection = { server: 'local', appServer: 'FS', database: 'Documents' };
+    vi.mocked(api.listDatabases).mockResolvedValue({
+      capturedAt: '2026-01-01',
+      data: ['Documents', 'FS', 'FS-content', 'FS-modules', 'FS-schemas', 'FS-triggers', 'FS2-content', 'Other-content', 'Security'],
+    });
+    render(<DocumentsWorkspace active connection={appConnection} />);
+    await screen.findByRole('option', { name: 'FS-modules' });
+    const selector = screen.getByLabelText('Document database');
+    expect(within(selector).getAllByRole('option').map(option => option.textContent)).toEqual([
+      'Documents', 'FS', 'FS-content', 'FS-modules', 'FS-schemas', 'FS-triggers',
+    ]);
+  });
+
+  it('matches app server prefixes with suffixes and falls back cleanly when no app is selected', () => {
+    const catalog = ['Documents', 'FS-content', 'FS-modules', 'FS-schemas', 'FS2-content', 'Modules', 'Security'];
+    expect(appDatabases({ server: 'local', appServer: 'FS-http', database: 'FS-content' }, catalog))
+      .toEqual(['FS-content', 'FS-modules', 'FS-schemas']);
+    expect(appDatabases({ server: 'local', appServer: null, database: 'Documents' }, catalog))
+      .toEqual(catalog);
+  });
+
+  it('saves edited documents against the active viewer database and guards unsaved edits', async () => {
+    const onDirty = vi.fn();
+    vi.mocked(documentsApi.browse).mockResolvedValue({
+      entries: [
+        { uri: '/a.json', name: 'a.json', kind: 'document' },
+        { uri: '/b.json', name: 'b.json', kind: 'document' },
+      ],
+      nextCursor: null,
+    });
+    render(<DocumentsWorkspace active connection={connection} onDirty={onDirty} />);
+    await userEvent.click(await screen.findByRole('button', { name: 'a.json' }));
+    await screen.findByText('{"answer":42}');
+
+    await userEvent.click(screen.getByRole('button', { name: 'Mock dirty' }));
+    expect(onDirty).toHaveBeenLastCalledWith(true);
+
+    vi.mocked(api.discardChanges).mockResolvedValueOnce(false);
+    await userEvent.click(screen.getByRole('button', { name: 'b.json' }));
+    expect(api.discardChanges).toHaveBeenCalledTimes(1);
+    expect(screen.getByText('/a.json')).toBeInTheDocument();
+
+    vi.mocked(documentsApi.inspect).mockResolvedValueOnce({ ...detail('/a.json'), content: '{"answer":43}', timestamp: '124' });
+    await userEvent.click(screen.getByRole('button', { name: 'Mock save' }));
+    await waitFor(() => expect(documentsApi.save).toHaveBeenCalledWith(connection, '/a.json', '{"answer":43}', '123'));
+    expect(await screen.findByText('{"answer":43}')).toBeInTheDocument();
   });
 });
 

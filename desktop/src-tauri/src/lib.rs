@@ -43,6 +43,7 @@ pub fn run() {
             documents::browse_documents,
             documents::browse_collections,
             documents::inspect_document,
+            documents::save_document,
             documents::delete_document_path,
             mlcp::mlcp_transfer,
             mlcp::mlcp_preview_uris,

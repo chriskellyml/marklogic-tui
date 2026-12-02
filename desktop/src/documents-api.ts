@@ -20,6 +20,8 @@ export const documentsApi = {
   collections: (connection: Connection, prefix: string, after: string | null) =>
     invoke<CollectionPage>('browse_collections', { connection, prefix, after }),
   inspect: (connection: Connection, uri: string) => invoke<DocumentDetail>('inspect_document', { connection, uri }),
+  save: (connection: Connection, uri: string, content: string, expectedTimestamp: string | null) =>
+    invoke<{ saved: boolean }>('save_document', { connection, uri, content, expectedTimestamp }),
   delete: (connection: Connection, uri: string, folder: boolean) => invoke<{deleted:number}>('delete_document_path', { connection, uri, folder }),
   confirmDelete: (connection: Connection, uri: string, folder: boolean) => confirm(
     folder

@@ -88,6 +88,31 @@ pub async fn inspect_document(connection: Connection, uri: String) -> Result<Val
 }
 
 #[tauri::command]
+pub async fn save_document(
+    connection: Connection,
+    uri: String,
+    content: String,
+    expected_timestamp: Option<String>,
+) -> Result<Value, String> {
+    if uri.is_empty() {
+        return Err("Choose a non-empty document URI".into());
+    }
+    if content.len() > 8 * 1024 * 1024 {
+        return Err("Document content exceeds the 8 MiB editor limit.".into());
+    }
+    evaluate(
+        connection,
+        json!({
+            "uri": uri,
+            "content": content,
+            "expectedTimestamp": expected_timestamp,
+        }),
+        include_str!("documents/save.sjs"),
+    )
+    .await
+}
+
+#[tauri::command]
 pub async fn delete_document_path(
     connection: Connection,
     uri: String,

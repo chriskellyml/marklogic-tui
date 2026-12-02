@@ -1,6 +1,7 @@
 import browse from '../src-tauri/src/documents/browse.sjs?raw';
 import collections from '../src-tauri/src/documents/collections.sjs?raw';
 import inspect from '../src-tauri/src/documents/inspect.sjs?raw';
+import saveScript from '../src-tauri/src/documents/save.sjs?raw';
 import deleteScript from '../src-tauri/src/documents/delete.sjs?raw';
 import { describe, expect, it } from 'vitest';
 
@@ -128,4 +129,53 @@ it('deletes all literal prefix matches, including a folder URI, and only the cho
   removed.length = 0;
   expect(JSON.parse(execute({ uri: '/other.json', folder: false }, cts, fn, xdmp, () => {})).deleted).toBe(1);
   expect(removed).toEqual(['/other.json']);
+});
+
+describe('document saving', () => {
+  function runSave(input: { uri: string; content: string; expectedTimestamp: string | null }, format: string, currentTimestamp = '123', available = true) {
+    const inserted: { uri: string; node: unknown; options: unknown }[] = [];
+    const fn = {
+      docAvailable: () => available,
+      count: (seq: unknown[]) => seq.length,
+      head: (seq: unknown[]) => seq[0],
+    };
+    const cts = { doc: () => ({ documentFormat: format }) };
+    const xdmp = {
+      documentTimestamp: () => currentTimestamp,
+      unquote: (content: string, _ns: string, opts: string[]) => [{ content, formatOption: opts[0] }],
+      documentGetPermissions: () => [{ capability: 'update', roleId: '1' }],
+      documentGetCollections: () => ['red'],
+      documentGetQuality: () => 5,
+      documentGetMetadata: () => ({ owner: 'team' }),
+      documentInsert: (uri: string, node: unknown, options: unknown) => inserted.push({ uri, node, options }),
+    };
+    const execute = new Function('input', 'fn', 'cts', 'xdmp', 'declareUpdate', saveScript.replace(/JSON.stringify\(/, 'return JSON.stringify('));
+    const result = JSON.parse(execute(input, fn, cts, xdmp, () => {}));
+    return { result, inserted };
+  }
+
+  it.each([
+    ['XML', '<root/>', 'format-xml'],
+    ['JSON', '{"ok":true}', 'format-json'],
+    ['TEXT', 'hello world', 'format-text'],
+  ])('saves %s content while preserving collections, permissions, quality and metadata', (format, content, formatOption) => {
+    const { result, inserted } = runSave({ uri: '/doc', content, expectedTimestamp: '123' }, format);
+    expect(result).toEqual({ saved: true });
+    expect(inserted).toEqual([{
+      uri: '/doc',
+      node: { content, formatOption },
+      options: {
+        permissions: [{ capability: 'update', roleId: '1' }],
+        collections: ['red'],
+        quality: 5,
+        metadata: { owner: 'team' },
+      },
+    }]);
+  });
+
+  it('rejects binary documents, missing documents, and stale timestamps', () => {
+    expect(() => runSave({ uri: '/bin', content: 'abc', expectedTimestamp: null }, 'BINARY')).toThrow(/Only XML, JSON, and text/);
+    expect(() => runSave({ uri: '/missing', content: '{}', expectedTimestamp: null }, 'JSON', '123', false)).toThrow(/no longer exists/);
+    expect(() => runSave({ uri: '/doc', content: '{}', expectedTimestamp: '100' }, 'JSON', '200')).toThrow(/modified since it was opened/);
+  });
 });
